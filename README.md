@@ -2,34 +2,35 @@
 
 Turn idle computers in a dorm, office, or lab into a small AI training cluster.
 
-**MAHE** is a distributed training framework for ordinary users and developers: no GPU
-required, and no Python runtime needed on worker machines. A parameter-server (PS)
-architecture with compute-weighted data parallelism spreads training across machines
-with as few as 2 CPU cores over a LAN.
+**MAHE** is a single native executable written in **C++17 + assembly**. There is no
+Node.js, Python, git, compiler, or package manager on Workers: one small static binary
+does everything (console, Master, Worker, LAN scan, SSH deployment, datasets,
+checkpoints, assistant). A parameter-server (PS) architecture with compute-weighted
+data parallelism spreads training across machines with as few as 2 CPU cores over a LAN.
 
-> Since v0.1 the control plane and terminal are **Node.js + CLI**: the Python control
-> plane, the Web UI, and the pybind11 extension have been removed. The C++17 / assembly
-> core is unchanged and is exposed to Node.js through a small bridge executable.
+> Since v0.2 the **entire project is native C++17 + assembly** — the Node.js control
+> plane, Python layer, Web UI, and bridge process are all gone. One binary, zero runtime
+> dependencies.
 
 ## Highlights
 
+- **Minimal deployment footprint**: one ~1.5 MB static executable per platform. Copy it
+  to any machine and run `mahe worker --master <IP>` — nothing else to install.
+- **Push-self SSH deploy**: the Master streams its own executable over SSH to eligible
+  LAN machines and starts them as Workers (no git clone, no build, no Node). Cross-OS
+  targets fall back to downloading a prebuilt release binary.
+- **Native acceleration**: x86-64 uses GAS AVX2 assembly (`reduce_avx2.S`), aarch64 uses
+  NEON assembly (`reduce_neon.S`), with automatic scalar fallback and CPUID dispatch.
 - **Runs on anything**: any 2-core CPU machine can join as a Worker.
-- **Native acceleration**: the C++17 core handles TCP transport, UDP discovery,
-  scheduling, and SIMD kernels; x86-64 uses NASM AVX2 assembly, aarch64 uses NEON
-  assembly, with automatic scalar fallback.
 - **Low communication**: each Worker trains K local steps and returns only the parameter
   delta Δ; the Master aggregates deltas weighted by sample count (≈1/K traffic).
-- **Terminal console**: Node.js CLI replaces the browser UI. Startup subtitles play
-  first; only then does the training module initialize. Training, status, node
-  management, LAN scan/deploy, datasets, and the assistant live in one terminal.
-- **Zero npm dependencies**: Node.js code uses built-in modules only
-  (`node:test`, `node:readline`, `node:child_process`, global `fetch`). No
-  `npm install` required.
+- **Terminal console**: startup subtitles play first; only then does the training module
+  initialize. Training, status, node management, LAN scan/deploy, datasets, and the
+  assistant live in one terminal.
 - **Automatic discovery and deployment**: scan the LAN, show device name/type/vendor/open
-  ports, and keep only candidate devices. When you start training from the console,
-  MAHE automatically detects every eligible device (SSH open and key-authenticated),
-  installs the training backend (clone → `node build.js` → background Worker), and waits
-  for them to join the training host. Manual selection and scripts remain available;
+  ports, keep only candidate devices. When you start training, MAHE automatically detects
+  every eligible device (SSH open and key-authenticated), pushes the binary, starts the
+  Worker, and waits for it to join. Manual selection and scripts remain available;
   disable with `--no-auto-deploy`.
 - **Fault tolerance**: heartbeat watchdog reaps dead nodes, shards return to the pool,
   quorum aggregation, checkpoints written as NumPy-compatible `.npz` files.
@@ -38,101 +39,81 @@ with as few as 2 CPU cores over a LAN.
 ## Architecture
 
 ```text
-┌──────────────────────────── CLI (terminal) ─────────────────────────────┐
-│  mahe console  (subtitles → init → menu → train / deploy / manage)      │
-└──────────────────────────────────┬──────────────────────────────────────┘
-                                   │ Node.js (no third-party packages)
-┌──────────────────────────────────▼──────────────────────────────────────┐
-│  control plane node/src/: master / worker / data / model / lan_scan /   │
-│  deployer / community / agent / npz / wire / bridge                     │
-└──────────────────────────────────┬──────────────────────────────────────┘
-                                   │ stdin/stdout line protocol (Base64)
-┌──────────────────────────────────▼──────────────────────────────────────┐
-│  C++17 core core/: transport / discovery / scheduler / kernel / node    │
-│  (TCP 47820, UDP 47821, heartbeats, SIMD kernels; asm in core/asm/)     │
-└─────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────── mahe (single binary) ───────────────────────────┐
+│  CLI / console (src/cli.cpp)   train · worker · scan · deploy · datasets ·   │
+│                                ask · version · help                          │
+├──────────────────────────────────────────────────────────────────────────────┤
+│  App layer (src/): master · worker · model (MLP) · data · wire · npz ·       │
+│  lan_scan · deployer · auto_deploy · community · agent · http · json · util  │
+├──────────────────────────────────────────────────────────────────────────────┤
+│  Core layer (core/src/): protocol · transport · discovery · scheduler ·      │
+│  kernel (AVX2 / NEON asm in core/asm) · node (CoreNode Master/Worker)        │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **C++ core** ([core/](core/)): framing, TCP/UDP transport, LAN discovery,
-  weighted scheduling, AVX2/NEON/scalar kernels.
-- **Bridge executable** ([bridge_main.cpp](core/bridge/bridge_main.cpp)): wraps the C++
-  core as `node/native/mahe-bridge` and speaks a line-based command/event protocol
-  over stdin/stdout. No node-gyp, Python, or native Node addon build needed.
-- **Node.js control plane** ([node/](node/)): pure-JS MLP training, datasets,
-  Master/Worker logic, LAN scanning, worker deployment, community catalog, assistant,
-  and CLI.
-- **Build system** ([build.js](build.js)): cross-platform build of the C++ core and
-  bridge, C++ unit tests, cluster bundles, and portable installer directories.
+- **Core** ([core/](core/)): framing, TCP/UDP transport, LAN discovery, weighted
+  scheduling, AVX2/NEON/scalar kernels, `CoreNode` lifecycle.
+- **App layer** ([src/](src/)): C++ MLP training, deterministic datasets, Master/Worker
+  logic, LAN scanning, single-binary SSH deployment, community catalog, assistant, CLI.
+- **Build** ([CMakeLists.txt](CMakeLists.txt)): CMake + any C++17 compiler. Assembly
+  kernels are GAS `.S` files assembled by the C++ compiler — NASM is not required.
 
 ## Requirements
 
 | Purpose | Requirement |
 |---|---|
-| Run CLI / Worker | Node.js 18+ |
-| Build the C++ core | Any C++17 compiler: `g++`/`clang++` on Linux, `clang++` on macOS, MSVC or MSYS2 `g++` on Windows |
-| x86-64 assembly acceleration (optional) | NASM; falls back to scalar if missing (or `--no-asm`) |
-| Automatic worker deployment | Passwordless SSH from Master; target needs `git`, Node.js 18+, C++ compiler |
+| Run CLI / Master / Worker | **None** — just the `mahe` executable |
+| Build from source | CMake 3.16+ and a C++17 compiler (`g++`/`clang++` on Linux/macOS, MinGW `g++` or MSVC on Windows) |
+| Assembly acceleration | Bundled GAS `.S` kernels (x86-64 AVX2 / aarch64 NEON); falls back to scalar |
+| Automatic worker deployment | Passwordless SSH from Master; target needs nothing installed |
 
 ## Quick start
 
-Or install from npm (package name `mahe`):
+Build from source:
 
 ```bash
-npm install -g mahe
-mahe --help
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+
+# 1. Start the interactive console (clean start: Master only, no auto-training)
+./build/mahe
+
+# 2. Local self-test: spawn 2 local Workers and start training automatically
+./build/mahe --test --rounds 20
 ```
 
-The `postinstall` hook makes a best-effort build of the C++ bridge for the current
-platform (needs a C++17 compiler; NASM is optional on x86-64). A failed build does not
-abort installation — install a compiler and run `node build.js` in the package
-directory, or point `MAHE_BRIDGE` at an existing bridge executable.
-
-From source:
-
-```bash
-# 1. Build the C++ core and bridge (and run C++ unit tests)
-node build.js --test
-
-# 2. Run Node.js tests
-node --test
-
-# 3. Start the interactive console (clean start: Master only, no auto-training)
-node node/bin/mahe.js
-
-# 4. Local self-test: spawn 2 local Workers and start training automatically
-node node/bin/mahe.js --test --rounds 20
-```
-
-The console plays startup subtitles first (UI ready), and only then notifies the
-training module to initialize the C++ core, scheduler, and checkpoint module. The menu
-covers training, status, LAN scan/deploy, manual scripts, node management, dataset
-refresh, and the assistant.
+The console plays startup subtitles first (UI ready), then initializes the core,
+scheduler, and checkpoint module. The menu covers training, status, LAN scan/deploy,
+manual scripts, node management, dataset refresh, and the assistant.
 
 After you choose "start training" and confirm, MAHE automatically scans the LAN for
-eligible devices (SSH open, not already running MAHE), installs the training backend in
-parallel, waits for the Workers to join (60 s by default, `--join-timeout`), and then
-trains. If no eligible device is found you can choose to keep waiting for manually
-started Workers.
+eligible devices (SSH open, not already running MAHE), pushes the binary in parallel,
+waits for Workers to join (60 s by default, `--join-timeout`), and trains. If no
+eligible device is found you can choose to keep waiting for manually started Workers.
 
-Subcommands are also available:
+Subcommands:
 
 ```bash
 # Headless Master: wait for Workers and train
-node node/bin/mahe.js train --dataset builtin:spiral3 --rounds 20
+./build/mahe train --dataset builtin:spiral3 --rounds 20
 
 # Worker (omit --master on the same subnet to use UDP discovery)
-node node/bin/mahe.js worker --master 192.168.1.10 --name worker-a
+./build/mahe worker --master 192.168.1.10 --name worker-a
 
 # Scan the LAN (candidates only by default)
-node node/bin/mahe.js scan --subnet 192.168.1.0/24
+./build/mahe scan --subnet 192.168.1.0/24
+
+# Push the binary to a device over SSH and start a Worker
+./build/mahe deploy --host 192.168.1.20
 
 # Generate a manual deployment script
-node node/bin/mahe.js deploy --script posix > mahe-deploy-worker.sh
-node node/bin/mahe.js deploy --script windows --output mahe-deploy-worker.ps1
+./build/mahe deploy --script posix > mahe-deploy-worker.sh
+./build/mahe deploy --script windows --output mahe-deploy-worker.ps1
 
 # Datasets / assistant
-node node/bin/mahe.js datasets
-node node/bin/mahe.js ask "What is an equivalent epoch?"
+./build/mahe datasets
+./build/mahe ask "What is an equivalent epoch?"
 ```
 
 Checkpoints are written to `--ckpt` (default `checkpoints/mahe_model.npz`) as a
@@ -146,7 +127,7 @@ mahe [console] [options]             interactive console (default)
 mahe train [options]                 headless Master: wait for Workers, then train
 mahe worker [options]                join as a Worker
 mahe scan [--subnet CIDR] [--all]    scan the LAN (candidates only by default)
-mahe deploy --host <IP>              deploy a Worker over SSH (clone + build + start)
+mahe deploy --host <IP>              push binary over SSH and start a Worker
 mahe deploy --script posix|windows [--output file]
                                      generate a manual deployment script
 mahe datasets [--community URL]      list built-in / community datasets
@@ -176,12 +157,10 @@ Common options:
 | `--subnet` | local /24 | Scan range |
 | `--all` | off | Show all online hosts during scan |
 | `--community` | — | Community dataset catalog base (or `MAHE_COMMUNITY_URL`) |
-| `--repo` / `--branch` | repo origin / current branch | Source used for Worker deployment |
 | `--user` / `--key` | — | SSH user and private key |
 | `--no-banner` | off | Skip startup subtitles |
 
 > Only TCP 47820 (training/heartbeat/join) and UDP 47821 (discovery beacon) are used.
-> Port 47830 (Web UI) is gone with the Web UI.
 
 ## LAN clustering
 
@@ -200,10 +179,15 @@ Topology: one Master + N Workers on the same LAN.
 
 **Fully automatic**: choose "start training" in the console, or run `mahe train`
 (`--auto-deploy` is on by default). MAHE scans the LAN, selects every eligible device
-with SSH open (skipping machines already running MAHE), installs the training backend
-in parallel, starts the Workers, and waits for them to join before training. Deployment
-uses SSH BatchMode (keys / ssh-agent) only — no password guessing; failed devices are
-logged without blocking the rest.
+with SSH open (skipping machines already running MAHE), and deploys in parallel:
+
+- **Same OS/arch as the Master**: streams the Master's own `mahe` executable over SSH
+  to `~/.mahe/bin/mahe` and starts `mahe worker` in the background.
+- **Different OS/arch**: runs a small remote bootstrap that downloads the prebuilt
+  release binary for the target platform (`mahe-<os>-<arch>[.exe]`) with `curl`/`wget`.
+
+Deployment uses SSH BatchMode (keys / ssh-agent) only — no password guessing; failed
+devices are logged without blocking the rest.
 
 **Manual selection**: use "scan LAN and deploy workers" in the console, or run
 `mahe scan`:
@@ -217,13 +201,12 @@ logged without blocking the rest.
 3. **Confirm**: the table shows hostname, type, IP, vendor, MAC, channel, and notes;
    enter indices (comma-separated) and confirm each device, or press `a` to deploy all
    eligible devices automatically.
-4. **Deploy**: for SSH-capable devices, the Master runs a bootstrap script over SSH:
-   shallow clone the repo/branch → `node build.js` → start the Worker in the background.
-5. **Manual**: press `m` in the list, or run `mahe deploy --script posix|windows` and
-   copy the script to the target. Targets need `git`, Node.js 18+, and a C++ compiler.
+4. **Manual**: press `m` in the list, or run `mahe deploy --script posix|windows` and
+   copy the script to the target. The script downloads the prebuilt single binary and
+   starts the Worker; no git, Node, compiler, or Python is needed on the target.
 
 Automatic deployment requires passwordless SSH (`ssh-copy-id`); scripts never contain
-passwords. Use `--repo`, `--branch`, `--token` to customize.
+passwords. Use `--token` to customize the cluster token.
 
 ## Datasets and community catalog
 
@@ -239,14 +222,15 @@ so data files are never transferred:
 Optional community catalog:
 
 ```bash
-node node/bin/mahe.js --community https://example.com/mahe
+mahe --community https://example.com/mahe
 # or
 export MAHE_COMMUNITY_URL=https://example.com/mahe
 ```
 
 Requests `<base>/catalog.json` (or a full `.json` URL); accepts an array or
 `{"datasets": [...]}` with the same descriptor fields. Failures fall back to built-ins
-silently; entries with unknown generators are skipped.
+silently; entries with unknown generators are skipped. `http://` uses the built-in
+socket client; `https://` uses the system `curl` if available.
 
 ## Assistant
 
@@ -254,55 +238,42 @@ No external requests are made without a key. To enable:
 
 ```bash
 export DEEPSEEK_API_KEY=sk-...
-node node/bin/mahe.js
+mahe
 # console menu [8], or:
-node node/bin/mahe.js ask "Why is my loss not decreasing?"
+mahe ask "Why is my loss not decreasing?"
 ```
 
 Optional `MAHE_DEEPSEEK_MODEL` (default `deepseek-chat`) and `MAHE_DEEPSEEK_BASE`
 (default `https://api.deepseek.com`).
 
-## Build, test, and packaging
+## Build and test
 
 ```bash
-node build.js                 # build C++ core + Node bridge (node/native/mahe-bridge)
-node build.js --test          # build and run C++ unit tests
-node build.js --bundle        # portable directory build/app/MAHE (with install scripts)
-node build.js --build-cluster --systems "linux-x86_64,windows-x86_64,mac-aarch64" --master-index 0
-node build.js --no-asm        # force scalar kernels
-node build.js --compiler g++  # choose compiler
-node build.js --clean         # remove build artifacts
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release   # configure
+cmake --build build --parallel                    # build build/mahe + tests
+ctest --test-dir build --output-on-failure        # run all C++ tests
+cmake -S . -B build -DMAHE_NO_ASM=ON              # force scalar kernels
 ```
 
-- **Portable bundle**: `--bundle` produces `build/app/MAHE/` with the prebuilt bridge,
-  sources, `mahe.sh` / `mahe.bat`, and `install.sh` / `install.ps1`. Installers copy the
-  app to the user directory and create desktop shortcuts (Windows also adds a Start
-  Menu entry and an uninstall registry key). Targets need Node.js 18+ — no Python or npm.
-- **Cluster bundle**: `--build-cluster` writes `build/cluster/device_XX_<role>_<os>-<arch>/`.
-  Devices matching the build host get a prebuilt bridge; others build on first launch
-  via `run_*.sh|bat`.
+- Release builds use `-Os` with static runtime linking (`-static` on MinGW,
+  `-static-libstdc++ -static-libgcc` on Linux) and stripping, producing a single
+  self-contained executable (`build/mahe` or `build/mahe.exe`).
+- Tests: `mahe_core_tests` (kernel parity, protocol, scheduler, handshake) and
+  `mahe_tests` (JSON, RNG, datasets, MLP convergence, wire, NPZ, scan classification,
+  deploy scripts, auto-deploy selection, CLI, community catalog, end-to-end training).
 
-## Tests
-
-```bash
-node build.js --test     # C++ tests (protocol, scheduler, transport, SIMD parity)
-node --test              # Node tests (data, model, wire, scan classification, deploy scripts, bridge)
-```
-
-CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) builds and runs C++ tests
-and bridge tests on Linux / Windows / macOS, and Node tests on Linux with Node 18 and 22.
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) builds and runs all tests on
+Linux / Windows / macOS, plus a scalar-fallback build on Linux.
 
 ## Roadmap
 
-- v0.1: C++ core + Node.js control plane + CLI, LAN scan/deploy, checkpoints, community
-  catalog, assistant (implemented)
-- v0.2: checkpoint resume, task-level load balancing, data shard pipeline
-- v0.3: richer model/dataset types, stronger node authentication (TLS)
+- v0.2: full C++17 + assembly rewrite, single native binary, push-self SSH deployment
+- v0.3: checkpoint resume, richer model/dataset types, stronger node authentication (TLS)
 
 ## Security notes
 
 - `mahe-demo-token` is for local demos only; replace it with a long random string.
-- Never expose ports 47820/47821 to the public internet; v0.1 has no TLS and is meant
+- Never expose ports 47820/47821 to the public internet; v0.2 has no TLS and is meant
   for trusted LANs.
 - Deployment scripts embed the cluster token; verify recipients before sharing, and
   never put passwords in them.

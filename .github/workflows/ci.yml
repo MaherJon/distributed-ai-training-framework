@@ -14,27 +14,8 @@ permissions:
   contents: read
 
 jobs:
-  unit-tests:
-    name: unit-tests (Node ${{ matrix.node }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        node: ["18", "22"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ matrix.node }}
-      - name: Syntax check
-        run: |
-          node --check build.js
-          for f in node/bin/*.js node/src/*.js test/*.test.js; do node --check "$f"; done
-      - name: Run unit tests
-        run: node --test
-
-  cpp-tests:
-    name: cpp-tests (${{ matrix.os }})
+  build-and-test:
+    name: build-and-test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -42,21 +23,29 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Install NASM (Linux)
-        if: runner.os == 'Linux'
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Run tests
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Smoke test CLI
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y nasm
-      - name: Install NASM (Windows)
-        if: runner.os == 'Windows'
-        run: choco install nasm -y --no-progress
-      - name: Configure MSVC environment (Windows)
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
-      - name: Build core and run C++ tests
-        run: node build.js --test
-      - name: Run bridge tests
-        run: node --test test/bridge.test.js
+          BIN=build/mahe
+          if [ -f build/Release/mahe.exe ]; then BIN=build/Release/mahe.exe; fi
+          if [ -f build/mahe.exe ]; then BIN=build/mahe.exe; fi
+          "$BIN" version
+          "$BIN" datasets
+
+  scalar-fallback:
+    name: scalar-fallback (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure without assembly
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMAHE_NO_ASM=ON
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure

@@ -6,7 +6,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #if defined(_MSC_VER)
-// 仅 MSVC 支持 pragma 自动引入库；MinGW 由 build.js 传入 -lws2_32
+// 仅 MSVC 支持 pragma 自动引入库；MinGW 由 CMake 链接 ws2_32
 #pragma comment(lib, "ws2_32.lib")
 #endif
 #else
