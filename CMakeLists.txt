@@ -70,7 +70,8 @@ if(MINGW)
   target_link_options(mahe PRIVATE -static $<$<CONFIG:Release>:-s>
                       -Wl,--gc-sections)
 elseif(APPLE)
-  target_link_options(mahe PRIVATE $<$<CONFIG:Release>:-s>)
+  # 现代 ld 已废弃 -s，改用 dead_strip 去掉未引用代码
+  target_link_options(mahe PRIVATE $<$<CONFIG:Release>:-Wl,-dead_strip>)
 elseif(UNIX AND NOT MSVC)
   target_link_options(mahe PRIVATE -static-libstdc++ -static-libgcc
                       $<$<CONFIG:Release>:-s> -Wl,--gc-sections)
