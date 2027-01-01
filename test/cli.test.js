@@ -61,4 +61,20 @@ test('helpText 覆盖主要子命令', () => {
   for (const word of ['console', 'train', 'worker', 'scan', 'deploy', 'datasets', 'ask']) {
     assert.ok(help.includes(word), word);
   }
+  assert.ok(help.includes('--no-auto-deploy'));
+  assert.ok(help.includes('--join-timeout'));
+});
+
+test('autoDeployEnabled 默认开启，--test 与 --no-auto-deploy 关闭', () => {
+  assert.equal(cli.autoDeployEnabled({}), true);
+  assert.equal(cli.autoDeployEnabled({ test: true }), false);
+  assert.equal(cli.autoDeployEnabled({ 'no-auto-deploy': true }), false);
+  assert.equal(cli.autoDeployEnabled({ test: true, 'auto-deploy': true }), true);
+  assert.equal(cli.autoDeployEnabled({ 'no-auto-deploy': true, 'auto-deploy': true }), false);
+});
+
+test('parseArgs 解析自动部署与入网超时选项', () => {
+  const opts = cli.parseArgs(['--no-auto-deploy', '--join-timeout', '90']);
+  assert.equal(opts['no-auto-deploy'], true);
+  assert.equal(opts['join-timeout'], '90');
 });

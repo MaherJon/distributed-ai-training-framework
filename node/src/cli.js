@@ -15,14 +15,16 @@ const lanScan = require('./lan_scan');
 const deployer = require('./deployer');
 const agent = require('./agent');
 const logger = require('./logger');
+const autoDeploy = require('./auto_deploy');
 const { CoreBridge } = require('./bridge');
 const { MasterNode } = require('./master');
 const { WorkerNode, microBenchmark } = require('./worker');
 
-const VERSION = '0.1.0';
+const VERSION = require('../../package.json').version;
 const DEFAULT_TOKEN = 'mahe-demo-token';
 const TCP_PORT = 47820;
 const UDP_PORT = 47821;
+const DEFAULT_JOIN_TIMEOUT = 60;
 
 const LIMITS = {
   rounds: [1, 2000],
@@ -36,8 +38,8 @@ const VALUE_OPTS = new Set([
   'role', 'master', 'master-port', 'name', 'cluster-name', 'token',
   'tcp-port', 'udp-port', 'advertise-host', 'subnet', 'repo', 'branch',
   'community', 'dataset', 'rounds', 'k-steps', 'batch', 'lr', 'hidden',
-  'min-workers', 'wait-timeout', 'ckpt', 'user', 'key', 'host', 'script',
-  'output', 'text',
+  'min-workers', 'wait-timeout', 'join-timeout', 'ckpt', 'user', 'key',
+  'host', 'script', 'output', 'text',
 ]);
 
 function sleep(ms) {
@@ -156,6 +158,29 @@ function deployConfigFor(opts) {
     token: opts.token || DEFAULT_TOKEN,
     hidden: intOpt(opts.hidden, 32),
   });
+}
+
+// 默认开启自动发现并部署合格设备；--test 自测与 --no-auto-deploy 除外。
+function autoDeployEnabled(opts) {
+  if (opts['no-auto-deploy']) return false;
+  if (opts['auto-deploy']) return true;
+  return !opts.test;
+}
+
+// 轮询在线 Worker 数，直到达到 expected 或超时；返回最终在线数。
+async function waitForAlive(core, expected, timeoutMs, onTick) {
+  const deadline = Date.now() + timeoutMs;
+  let alive = await core.schedulerAliveCount();
+  let last = -1;
+  for (;;) {
+    if (onTick && alive !== last) {
+      last = alive;
+      onTick(alive, expected);
+    }
+    if (alive >= expected || Date.now() >= deadline) return alive;
+    await sleep(500);
+    alive = await core.schedulerAliveCount();
+  }
 }
 
 async function startMasterCore(opts, info) {
@@ -468,6 +493,37 @@ class ConsoleApp {
     return true;
   }
 
+  // 开始训练前：自动检测合格设备 → 安装训练后端 → 等待入网；返回应等待的最少 Worker 数（-1 表示取消）。
+  async autoPrepareWorkers(settings) {
+    const aliveBefore = (await this.master.nodes()).filter((n) => n.alive).length;
+    let minWorkers = settings.min_workers;
+    if (!autoDeployEnabled(this.opts)) return minWorkers;
+    this.print('[AUTO] 自动检测符合要求的设备并安装训练后端…');
+    const res = await autoDeploy.autoDeployWorkers(this.opts, {
+      deployConfig: deployConfigFor(this.opts),
+      onLog: (line) => this.print(line),
+    });
+    this.deploySummary = res;
+    if (res.deployed > 0) {
+      const expected = aliveBefore + res.deployed;
+      const joinTimeout = floatOpt(this.opts['join-timeout'], DEFAULT_JOIN_TIMEOUT);
+      this.print(`[AUTO] ${res.deployed} 台设备训练后端已启动，等待入网（最多 ${joinTimeout}s）…`);
+      const aliveNow = await waitForAlive(
+        this.master.core,
+        expected,
+        joinTimeout * 1000,
+        (alive, want) => this.print(`[AUTO] Worker 入网进度：${alive}/${want}`),
+      );
+      minWorkers = Math.max(minWorkers, aliveNow);
+      this.print(`[AUTO] 当前在线 Worker：${aliveNow} 台`);
+    } else if (aliveBefore === 0) {
+      this.print('[WARN] 未发现可自动部署的设备，也没有在线 Worker；可先用 [4] 扫描/手动部署，或加 --test 本机自测');
+      const go = await this.ask('仍然开始等待 Worker 入网？[y/N]: ');
+      if (!/^y(es)?$/i.test(go.trim())) return -1;
+    }
+    return minWorkers;
+  }
+
   async interactiveStartTraining() {
     if (this.running) {
       this.print('[WARN] 训练已在进行中');
@@ -532,7 +588,12 @@ class ConsoleApp {
       this.print('[UI] 已取消');
       return;
     }
-    await this.startTraining(settings);
+    const minWorkers = await this.autoPrepareWorkers(settings);
+    if (minWorkers < 0) {
+      this.print('[UI] 已取消');
+      return;
+    }
+    await this.startTraining({ ...settings, min_workers: minWorkers });
   }
 
   stopTraining() {
@@ -586,10 +647,26 @@ class ConsoleApp {
     this.print('');
     for (const line of formatDeviceTable(shown)) this.print(line);
     this.print('');
-    const answer = await this.ask('输入序号部署（可多选，如 1,3）；m=生成手动脚本；回车=返回: ');
+    const answer = await this.ask('输入序号部署（可多选，如 1,3）；a=自动部署全部合格设备；m=生成手动脚本；回车=返回: ');
     if (!answer) return;
     if (answer.toLowerCase() === 'm') {
       await this.interactiveManualScript();
+      return;
+    }
+    if (answer.toLowerCase() === 'a') {
+      const targets = autoDeploy.selectDeployTargets(this.devices);
+      if (!targets.length) {
+        this.print('[WARN] 没有可自动部署的合格设备（需开放 SSH 且未运行 MAHE）');
+        return;
+      }
+      const ok = await this.ask(`自动部署全部 ${targets.length} 台合格设备（安装训练后端并启动 Worker）？[y/N]: `);
+      if (!/^y(es)?$/i.test(ok.trim())) {
+        this.print('[UI] 已取消');
+        return;
+      }
+      for (const dev of targets) {
+        await deployToDevice(dev, this.opts, (line) => this.print(line));
+      }
       return;
     }
     const idxs = answer
@@ -685,7 +762,7 @@ class ConsoleApp {
     this.print('');
     this.print('──────── MAHE 控制台 ────────');
     this.print(`状态：${this.status}${this.running ? '（训练中）' : ''} · 主控 ${this.masterHost}`);
-    this.print('[1] 开始训练        [2] 停止训练        [3] 查看状态');
+    this.print('[1] 开始训练（自动检测并部署合格设备）  [2] 停止训练  [3] 查看状态');
     this.print('[4] 扫描局域网并部署子端                [5] 生成手动部署脚本');
     this.print('[6] 节点管理        [7] 刷新数据集目录  [8] 智能助手');
     this.print('[9] 退出');
@@ -825,12 +902,36 @@ async function runHeadlessMaster(opts) {
     fs.mkdirSync(path.dirname(path.resolve(settings.model_path)), {
       recursive: true,
     });
+    let minWorkers = opts.test
+      ? Math.max(2, settings.min_workers)
+      : settings.min_workers;
+    if (!opts.test && autoDeployEnabled(opts)) {
+      const aliveBefore = await bridge.schedulerAliveCount();
+      info('AUTO', '自动检测符合要求的设备并安装训练后端…');
+      const res = await autoDeploy.autoDeployWorkers(opts, {
+        deployConfig: deployConfigFor(opts),
+        onLog: (line) => info('AUTO', line),
+      });
+      if (res.deployed > 0) {
+        const joinTimeout = floatOpt(opts['join-timeout'], DEFAULT_JOIN_TIMEOUT);
+        info('AUTO', `${res.deployed} 台设备训练后端已启动，等待入网（最多 ${joinTimeout}s）…`);
+        const aliveNow = await waitForAlive(
+          bridge,
+          aliveBefore + res.deployed,
+          joinTimeout * 1000,
+          (alive, want) => info('AUTO', `Worker 入网进度：${alive}/${want}`),
+        );
+        minWorkers = Math.max(minWorkers, aliveNow);
+      } else if (aliveBefore === 0) {
+        info('WARN', '未发现可自动部署的设备，也没有在线 Worker');
+      }
+    }
     const est = data.estimate(
       spec,
       settings.rounds,
       settings.k_steps,
       settings.batch,
-      settings.min_workers,
+      minWorkers,
     );
     info('TRAIN', `开始训练：${spec.name} · ${settings.rounds} 轮 × ${settings.k_steps} 步 · batch=${settings.batch} · 等效 ${est.epochs} epoch（${est.verdict}）`);
     info('TRAIN', `模型保存位置：${settings.model_path}`);
@@ -839,9 +940,7 @@ async function runHeadlessMaster(opts) {
       kSteps: settings.k_steps,
       batch: settings.batch,
       lr: settings.lr,
-      minWorkers: opts.test
-        ? Math.max(2, settings.min_workers)
-        : settings.min_workers,
+      minWorkers,
       ckptPath: settings.model_path,
       dataset: spec,
       waitTimeoutS: floatOpt(opts['wait-timeout'], 300),
@@ -1040,6 +1139,8 @@ function helpText() {
   --repo <url> --branch <name>      子端部署仓库与分支（默认当前仓库 origin / 当前分支）
   --user <user> --key <path>        SSH 部署用户名与私钥
   --wait-timeout <s>                等待 Worker 入网的最长秒数（默认 300）
+  --auto-deploy / --no-auto-deploy  开始训练前自动检测并部署合格设备（默认开启，--test 除外）
+  --join-timeout <s>                自动部署后等待子端入网的秒数（默认 60）
   --no-banner                       跳过启动字幕
   -h, --help                        显示帮助
   -v, --version                     显示版本
@@ -1049,6 +1150,7 @@ function helpText() {
   node build.js                                 # 构建 C++ 核心与桥接程序
   node node/bin/mahe.js                         # 交互式控制台（干净启动）
   node node/bin/mahe.js --test --rounds 20      # 自测：2 个本地 Worker + 自动训练
+  node node/bin/mahe.js train --no-auto-deploy  # 仅等待已有 Worker，不自动扫描部署
   node node/bin/mahe.js worker --master 192.168.1.10
   node node/bin/mahe.js scan --subnet 192.168.1.0/24
 `;
@@ -1145,10 +1247,12 @@ module.exports = {
   validateSettings,
   helpText,
   formatDeviceTable,
+  autoDeployEnabled,
   ConsoleApp,
   VERSION,
   LIMITS,
   DEFAULT_TOKEN,
   TCP_PORT,
   UDP_PORT,
+  DEFAULT_JOIN_TIMEOUT,
 };

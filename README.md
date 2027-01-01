@@ -25,9 +25,12 @@ with as few as 2 CPU cores over a LAN.
 - **Zero npm dependencies**: Node.js code uses built-in modules only
   (`node:test`, `node:readline`, `node:child_process`, global `fetch`). No
   `npm install` required.
-- **Automatic worker deployment**: scan the LAN, show device name/type/vendor/open
-  ports, filter to candidate devices, confirm, then deploy over SSH (clone from GitHub,
-  run `node build.js`, start the Worker in the background). Manual scripts are kept.
+- **Automatic discovery and deployment**: scan the LAN, show device name/type/vendor/open
+  ports, and keep only candidate devices. When you start training from the console,
+  MAHE automatically detects every eligible device (SSH open and key-authenticated),
+  installs the training backend (clone → `node build.js` → background Worker), and waits
+  for them to join the training host. Manual selection and scripts remain available;
+  disable with `--no-auto-deploy`.
 - **Fault tolerance**: heartbeat watchdog reaps dead nodes, shards return to the pool,
   quorum aggregation, checkpoints written as NumPy-compatible `.npz` files.
 - **Cross-platform**: Windows / Linux / macOS on x86-64 and aarch64.
@@ -72,6 +75,20 @@ with as few as 2 CPU cores over a LAN.
 
 ## Quick start
 
+Or install from npm (package name `mahe`):
+
+```bash
+npm install -g mahe
+mahe --help
+```
+
+The `postinstall` hook makes a best-effort build of the C++ bridge for the current
+platform (needs a C++17 compiler; NASM is optional on x86-64). A failed build does not
+abort installation — install a compiler and run `node build.js` in the package
+directory, or point `MAHE_BRIDGE` at an existing bridge executable.
+
+From source:
+
 ```bash
 # 1. Build the C++ core and bridge (and run C++ unit tests)
 node build.js --test
@@ -90,6 +107,12 @@ The console plays startup subtitles first (UI ready), and only then notifies the
 training module to initialize the C++ core, scheduler, and checkpoint module. The menu
 covers training, status, LAN scan/deploy, manual scripts, node management, dataset
 refresh, and the assistant.
+
+After you choose "start training" and confirm, MAHE automatically scans the LAN for
+eligible devices (SSH open, not already running MAHE), installs the training backend in
+parallel, waits for the Workers to join (60 s by default, `--join-timeout`), and then
+trains. If no eligible device is found you can choose to keep waiting for manually
+started Workers.
 
 Subcommands are also available:
 
@@ -141,6 +164,8 @@ Common options:
 | `--rounds` / `--k-steps` / `--batch` / `--lr` / `--hidden` | 20 / 20 / 64 / 0.5 / 32 | Training hyper-parameters |
 | `--min-workers` | 1 | Minimum Workers required before training starts |
 | `--wait-timeout` | 300 | Seconds to wait for Workers |
+| `--auto-deploy` / `--no-auto-deploy` | on (except `--test`) | Auto-detect and deploy eligible devices before training |
+| `--join-timeout` | 60 | Seconds to wait for auto-deployed Workers to join |
 | `--ckpt` | `checkpoints/mahe_model.npz` | Model output path |
 | `--token` | `mahe-demo-token` | Cluster token (replace in real deployments) |
 | `--cluster-name` | `mahe-demo` | Cluster name (UDP beacon) |
@@ -173,7 +198,15 @@ Topology: one Master + N Workers on the same LAN.
 
 ## Worker deployment
 
-Use "scan LAN and deploy workers" in the console, or run `mahe scan`:
+**Fully automatic**: choose "start training" in the console, or run `mahe train`
+(`--auto-deploy` is on by default). MAHE scans the LAN, selects every eligible device
+with SSH open (skipping machines already running MAHE), installs the training backend
+in parallel, starts the Workers, and waits for them to join before training. Deployment
+uses SSH BatchMode (keys / ssh-agent) only — no password guessing; failed devices are
+logged without blocking the rest.
+
+**Manual selection**: use "scan LAN and deploy workers" in the console, or run
+`mahe scan`:
 
 1. **Scan**: probes the local private /24 (or `--subnet CIDR`), ICMP with TCP fallback,
    reads the ARP/neighbor table for MAC + OUI vendor, resolves hostname via reverse DNS
@@ -182,7 +215,8 @@ Use "scan LAN and deploy workers" in the console, or run `mahe scan`:
    machines already running MAHE) are shown. Phones, printers, and routers are hidden
    unless `--all` is passed.
 3. **Confirm**: the table shows hostname, type, IP, vendor, MAC, channel, and notes;
-   enter indices (comma-separated) and confirm each device.
+   enter indices (comma-separated) and confirm each device, or press `a` to deploy all
+   eligible devices automatically.
 4. **Deploy**: for SSH-capable devices, the Master runs a bootstrap script over SSH:
    shallow clone the repo/branch → `node build.js` → start the Worker in the background.
 5. **Manual**: press `m` in the list, or run `mahe deploy --script posix|windows` and
@@ -272,6 +306,8 @@ and bridge tests on Linux / Windows / macOS, and Node tests on Linux with Node 1
   for trusted LANs.
 - Deployment scripts embed the cluster token; verify recipients before sharing, and
   never put passwords in them.
+- Auto-deploy only uses SSH key / agent authentication (BatchMode) and never tries
+  passwords; disable it with `--no-auto-deploy` if you do not want LAN scanning.
 - Checkpoints and logs may contain training-data statistics; review before sharing.
 
 ## License

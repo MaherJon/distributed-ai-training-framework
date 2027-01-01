@@ -31,6 +31,7 @@ MAHE 是一个 CPU-only 的分布式 AI 训练框架：把局域网里多台普�
 │   bridge.js    C++ 桥接进程封装（命令/应答 + 事件）                │
 │   lan_scan.js  局域网扫描与设备归类                               │
 │   deployer.js  子端部署脚本与 SSH 执行                            │
+│   auto_deploy.js 自动检测合格设备、并发安装训练后端               │
 │   community.js 社区数据集目录                                     │
 │   agent.js     DeepSeek 助手接口                                  │
 │   logger.js    日志                                               │
@@ -154,6 +155,24 @@ MLP 参数向量只有数百个 float，开销可忽略。
 
 ## 6. 子端部署
 
+### 6.0 训练前一键自动部署（默认开启）
+
+`auto_deploy.js` 在控制台点击「开始训练」确认后、或 `mahe train` 启动时（`--test`
+与 `--no-auto-deploy` 除外）执行：
+
+1. 自动扫描局域网（同 `lan_scan`，不逐台打印设备，只输出汇总与合格设备）；
+2. `selectDeployTargets` 选出 `channel === 'ssh' && deployable && !mahe` 的设备；
+3. `deployAll` 以并发 3 通过 SSH BatchMode 安装训练后端（浅克隆 → `node build.js`
+   → 后台启动 Worker），单台失败只记录日志、不阻断其余设备；
+4. `waitForAlive` 轮询在线 Worker 数，等待新部署设备入网（默认最多 `--join-timeout`
+   60s），再把 `min_workers` 提升到实际在线数后开始训练；
+5. 无合格设备且当前无在线 Worker 时，控制台提示用户选择继续等待或取消。
+
+安全边界：不猜测密码，只使用已有密钥 / ssh-agent 认证；可在 SSH 层通过用户与
+`--key` 指定凭据；`--no-auto-deploy` 完全关闭自动扫描部署。
+
+### 6.1 手动选择流程
+
 流程严格遵循“先展示设备名称与类型 → 筛选候选 → 用户确认 → 部署”：
 
 1. **发现**：按本机 IPv4 推导 /24（或 `--subnet` CIDR），并发 ICMP 探测（64 并发），
@@ -177,6 +196,8 @@ MLP 参数向量只有数百个 float，开销可忽略。
 - 聚合要求 quorum，避免个别慢节点拖住整轮；无任何回报时跳过该轮。
 - 扫描仅允许私有网段且限制地址数（≤1024），避免误扫公网。
 - 部署脚本不包含密码，仅依赖 SSH 密钥；脚本内含令牌，分发需谨慎。
+- 自动部署只对 SSH 免密可达的设备生效（BatchMode），不会尝试口令爆破；可用
+  `--no-auto-deploy` 关闭。
 
 ## 8. 构建与分发
 
@@ -194,13 +215,23 @@ MLP 参数向量只有数百个 float，开销可忽略。
   `install.sh` / `install.ps1`（复制到用户目录并创建桌面快捷方式）；
 - 所有产物均在 `build/` 与 `node/native/` 下，已被 `.gitignore` 忽略。
 
+### 8.1 npm 发布准备
+
+- `package.json`：`name: mahe`、`bin.mahe → node/bin/mahe.js`、`files` 白名单
+  （`build.js`、`core/{bridge,include,src,asm}`、`node/{bin,src,scripts}`、文档与
+  LICENSE）、`engines.node >= 18`、`publishConfig.registry` 指向官方 npm；
+- `postinstall`（`node/scripts/postinstall.js`）：安装后若当前平台无桥接程序则尽力
+  执行 `node build.js`，失败仅警告不阻断安装（可用 `MAHE_SKIP_POSTINSTALL=1` 跳过）；
+- `prepublishOnly`：发布前执行 `node build.js --test && node --test`；
+- 构建产物（`build/`、`node/native/`、`checkpoints/`）不在 `files` 白名单内，不随包发布。
+
 ## 9. 测试
 
 - C++ 单测（`core/tests/test_core.cpp`）：协议编解码、调度器加权、传输/节点集成、
   SIMD 与标量一致性；`node build.js --test` 构建并运行。
 - Node 测试（`test/*.test.js`，`node --test`）：数据集确定性、MLP 收敛、wire 往返、
-  NPZ 结构、扫描纯函数分类、部署脚本、CLI 参数校验、社区目录校验，以及需要桥接
-  程序的桥接进程测试（未构建时自动跳过）。
+  NPZ 结构、扫描纯函数分类、部署脚本、自动检测/并发部署（`auto_deploy`）、CLI 参数
+  校验、社区目录校验，以及需要桥接程序的桥接进程测试（未构建时自动跳过）。
 - CI：Linux 上 Node 18/22 跑单测；Linux/Windows/macOS 构建并跑 C++ 单测与桥接测试。
 
 ## 10. 路线图
