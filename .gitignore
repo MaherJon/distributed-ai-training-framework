@@ -1,12 +1,8 @@
 build/
-__pycache__/
-*.pyc
-python/mahe/mahe_core*.so
-python/mahe/mahe_core*.pyd
 checkpoints/
-build/pyinstaller/
+node/native/
+node_modules/
 *.o
 *.obj
-
-# 旧版 Kotlin/Compose UI 已移除，忽略其残留构建产物
-ui/
+*.log
+.DS_Store

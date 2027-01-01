@@ -1,0 +1,17 @@
+{
+  "name": "mahe",
+  "version": "0.1.0",
+  "description": "MAHE 分布式 AI 训练框架 · Node.js 控制面与 CLI（C++17/汇编核心）",
+  "license": "GPL-3.0",
+  "private": true,
+  "bin": {
+    "mahe": "node/bin/mahe.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "node build.js",
+    "test": "node --test"
+  }
+}
