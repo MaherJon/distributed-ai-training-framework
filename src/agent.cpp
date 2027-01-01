@@ -9,7 +9,7 @@ namespace mahe {
 namespace {
 
 const char* kSystemPrompt =
-    "你是 MAHE 分布式训练终端的中文助手。用户多为新手，请用简短、可执行的"
+    "你是分布式 AI 训练框架 MAHE 的中文助手。用户多为新手，请用简短、可执行的"
     "中文回答：先给结论，再给 1-3 步操作。不要编造 MAHE 没有的功能。"
     "你了解的概念：轮数(rounds)=参数聚合次数；每轮步数(k_steps)=每个节点"
     "本地训练的 mini-batch 数；等效轮数(epoch)=全局处理样本数/数据集大小，"

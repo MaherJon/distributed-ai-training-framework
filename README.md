@@ -1,8 +1,10 @@
-# MAHE — Distributed AI Training Framework
+# Distributed AI Training Framework
+
+**MAHE** is the brand name of this distributed AI training framework.
 
 Turn idle computers in a dorm, office, or lab into a small AI training cluster.
 
-**MAHE** is a single native executable written in **C++17 + assembly**. There is no
+The framework is shipped as a single native executable written in **C++17 + assembly**. There is no
 Node.js, Python, git, compiler, or package manager on Workers: one small static binary
 does everything (console, Master, Worker, LAN scan, SSH deployment, datasets,
 checkpoints, assistant). A parameter-server (PS) architecture with compute-weighted

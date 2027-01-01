@@ -233,7 +233,7 @@ std::vector<std::string> format_device_table(const std::vector<Device>& devices)
 }
 
 std::string help_text() {
-  return std::string("MAHE · 分布式 AI 训练框架（C++17 / 汇编原生单二进制，零运行时依赖）\n"
+  return std::string("分布式 AI 训练框架（MAHE · C++17 / 汇编原生单二进制，零运行时依赖）\n"
                      "\n"
                      "用法：\n"
                      "  mahe [console] [选项]             交互式控制台（默认）\n"
@@ -357,7 +357,8 @@ class ConsoleApp {
         " | |  | |/ ___ \\|  _  | |___ ",
         " |_|  |_/_/   \\_\\_| |_|_____|",
         "",
-        "MAHE · 分布式 AI 训练框架",
+        "MAHE",
+        "分布式 AI 训练框架",
         "把宿舍、办公室里的闲置电脑，变成一台能训练的 AI 集群",
         "────────────────────────────────────────────────────────"};
     for (const auto& line : lines) {
