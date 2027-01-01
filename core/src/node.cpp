@@ -1,5 +1,7 @@
 #include "mahe/node.hpp"
 
+#include "mahe/kernel.hpp"
+
 #include <chrono>
 #include <condition_variable>
 #include <sstream>
@@ -51,7 +53,6 @@ bool CoreNode::start_master(const MasterConfig& cfg) {
   is_master_ = true;
   heartbeat_ms_ = 3000;
 
-  scheduler_.set_on_node_join([](const NodeInfo&) {});
   if (!server_.listen(cfg.tcp_port, [this](std::shared_ptr<Connection> conn) {
         handle_master_connection(std::move(conn));
       })) {
@@ -222,7 +223,10 @@ bool CoreNode::start_worker(const WorkerConfig& cfg) {
                            {"name", cfg.node_name},
                            {"cores", std::to_string(cores)},
                            {"mem_mb", std::to_string(cfg.mem_mb)},
-                           {"avx2", "1"}, // 由 kernel 模块在绑定层修正
+                           {"avx2",
+                            std::string(kernel::active_impl()) == "scalar"
+                                ? "0"
+                                : "1"},
                            {"score", std::to_string(cfg.score)}})};
   if (!master_conn_->send(hello)) {
     master_conn_->close();

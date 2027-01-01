@@ -28,7 +28,7 @@ void sgd_update_f32_scalar(float* param, const float* grad, float lr,
 #ifdef MAHE_X86_64
 
 // 汇编实现（NASM），C 签名见 asm/reduce_avx2.asm
-// 只有 build.py 成功汇编出目标文件时才定义 MAHE_HAS_AVX2_ASM；
+// 只有 CMake 成功汇编出 core/asm/reduce_avx2.S 时才定义 MAHE_HAS_AVX2_ASM；
 // 否则必须走标量回退，不能引用不存在的符号（否则链接失败）。
 #ifdef MAHE_HAS_AVX2_ASM
 extern "C" void mahe_reduce_add_f32_avx2(float* dst, const float* src,
